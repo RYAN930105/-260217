@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>極致水族箱 - 音樂療癒版</title>
+    <style>
+        :root { --p-blue: #00d2ff; }
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Microsoft JhengHei', sans-serif; user-select: none; }
+        canvas { display: block; }
+        
+        /* UI 顯示區 */
+        #main-ui { position: absolute; top: 20px; left: 20px; color: white; pointer-events: none; z-index: 100; }
+        .stat-bar { background: rgba(0,0,0,0.75); padding: 15px; border-radius: 12px; border-left: 5px solid var(--p-blue); backdrop-filter: blur(8px); }
+        
+        /* 商店面板 */
+        #shop-panel { 
+            position: absolute; right: -360px; top: 0; width: 330px; 
+            height: 100vh; background: rgba(0, 15, 30, 0.95); border-left: 3px solid var(--p-blue);
+            transition: 0.4s cubic-bezier(0.18, 0.89, 0.32, 1.1); color: white; z-index: 1000;
+            display: flex; flex-direction: column;
+        }
+        #shop-panel.open { right: 0; }
+        .panel-content { padding: 20px; overflow-y: auto; flex: 1; padding-bottom: 80px; }
+        
+        .item-card { background: rgba(255,255,255,0.08); padding: 12px; margin-bottom: 12px; border-radius: 8px; cursor: pointer; border: 1px solid rgba(255,255,255,0.1); }
+        .item-card:hover { background: rgba(255,255,255,0.2); border-color: var(--p-blue); }
+        
+        .note-box { background: rgba(255, 215, 0, 0.15); border: 1px dashed #ffd700; padding: 10px; border-radius: 6px; font-size: 13px; color: #ffd700; margin-bottom: 15px; }
+
+        .btn { padding: 8px 16px; border: none; border-radius: 6px; color: white; cursor: pointer; font-weight: bold; pointer-events: auto; }
+        .btn-shop-toggle { position: absolute; right: 20px; top: 20px; background: var(--p-blue); z-index: 1100; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
+        
+        /* 音樂按鈕樣式 */
+        .btn-music { background: #555; }
+        .btn-music.on { background: #e91e63; }
+
+        .storage-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; background: rgba(255,255,255,0.05); margin-top: 8px; border-radius: 6px; }
+    </style>
+</head>
+<body>
+
+<div id="main-ui">
+    <div class="stat-bar">
+        <div id="coin-txt" style="font-size: 26px; color: #ffd700; margin-bottom: 5px;">💰 金幣: 100</div>
+        <div id="fish-count-txt">🐟 魚缸數量: 0 / 5</div>
+        <div id="dirty-txt">🧪 水質污濁: 0%</div>
+    </div>
+    <div style="margin-top: 15px; display: flex; gap: 10px; pointer-events: auto;">
+        <button class="btn" style="background: #2ecc71;" onclick="cleanTank()">🧼 清洗 (C)</button>
+        <button class="btn" style="background: #9b59b6;" onclick="toggleNight()">🌙 晝夜 (N)</button>
+        <button id="music-btn" class="btn btn-music" onclick="toggleMusic()">🎵 音樂: 關</button>
+    </div>
+</div>
+
+<button class="btn btn-shop-toggle" onclick="toggleShop()">🛒 商店 / 倉庫</button>
+
+<div id="shop-panel">
+    <div class="panel-content">
+        <h2 style="color: var(--p-blue); margin-top: 0;">水族精品店</h2>
+        
+        <div class="note-box">
+            <strong>【放入倉庫方法】</strong><br>
+            開啟此面板後，**直接點擊魚缸中游動的魚**，即可將該魚收回倉庫。
+        </div>
+
+        <div class="item-card" onclick="buyFish(1)">
+            <h4>普通金魚</h4>
+            <p>價格: $50 | 產幣基礎: $10</p>
+        </div>
+        <div class="item-card" onclick="buyFish(2)">
+            <h4>高級熱帶魚</h4>
+            <p>價格: $200 | 產幣基礎: $25</p>
+        </div>
+        <div class="item-card" onclick="expandTank()">
+            <h4>擴建魚缸上限 (+5)</h4>
+            <p id="expand-cost">價格: $500</p>
+        </div>
+        
+        <hr style="border: 0.5px solid rgba(255,255,255,0.1); margin: 20px 0;">
+        <h3 style="color: #ffd700;">📦 倉庫清單</h3>
+        <div id="storage-list"></div>
+    </div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<audio id="bgm" src="bga1.mp3" loop></audio>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const bgm = document.getElementById('bgm');
+
+let state = {
+    coins: 100, dirty: 0, maxFish: 5, isNight: false,
+    fishes: [], storage: [], expandLevel: 0, musicOn: false
+};
+let foods = [];
+let coinsOnFloor = [];
+
+// 資源預載
+const assets = {};
+const load = (n, s) => { assets[n] = new Image(); assets[n].src = s; };
+load('bg', 'bg.png'); load('fr1', 'fr1.png'); load('fl1', 'fl1.png');
+load('fr2', 'fr2.png'); load('fl2', 'fl2.png');
+load('coin', 'gold-coin.png'); load('food', 'fc2.png');
+
+class Fish {
+    constructor(type = 1, size = 1.0) {
+        this.type = type; this.size = size; this.w = 64 * size; this.h = 48 * size;
+        this.x = Math.random() * (canvas.width - this.w - 40) + 20;
+        this.y = Math.random() * (canvas.height - this.h - 40) + 20;
+        this.vx = (type === 1 ? 1.6 : 1.1) * (Math.random() > 0.5 ? 1 : -1);
+        this.vy = (Math.random() - 0.5);
+        this.frame = 0; this.tick = 0; this.lastCoin = Date.now();
+    }
+    update() {
+        if (state.dirty > 90) { this.y = Math.min(canvas.height - this.h - 10, this.y + 0.3); return; }
+        if (foods.length > 0) {
+            let f = foods[0]; let dx = f.x - (this.x + this.w/2), dy = f.y - (this.y + this.h/2);
+            let dist = Math.sqrt(dx*dx + dy*dy);
+            if (dist < 30) { foods.shift(); this.size = Math.min(2.5, this.size + 0.1); this.w = 64*this.size; this.h = 48*this.size; }
+            else { this.vx = (dx/dist) * 3.5; this.vy = (dy/dist) * 3.5; }
+        } else { if (Math.random() < 0.01) this.vx *= -1; }
+        this.x += this.vx; this.y += this.vy;
+        if (this.x < 5 || this.x > canvas.width - this.w - 5) { this.vx *= -1; }
+        if (this.y < 5 || this.y > canvas.height - this.h - 5) { this.vy *= -1; }
+        this.tick++; if (this.tick > 20) { this.frame = 1-this.frame; this.tick = 0; }
+        if (Date.now() - this.lastCoin > 12000) {
+            coinsOnFloor.push({x: this.x + this.w/2, y: this.y + this.h/2, val: this.type * 10});
+            this.lastCoin = Date.now();
+        }
+    }
+    draw() {
+        ctx.save();
+        let key = (this.vx > 0 ? 'fr' : 'fl') + this.type;
+        if (state.isNight) { ctx.shadowBlur = 20; ctx.shadowColor = this.type === 1 ? "#00ffff" : "#ff00ff"; }
+        if (assets[key] && assets[key].complete) ctx.drawImage(assets[key], this.x, this.y, this.w, this.h);
+        ctx.restore();
+    }
+}
+
+// 核心邏輯
+function toggleShop() { document.getElementById('shop-panel').classList.toggle('open'); }
+function toggleNight() { state.isNight = !state.isNight; saveGame(); }
+function cleanTank() { state.dirty = 0; saveGame(); }
+
+function toggleMusic() {
+    state.musicOn = !state.musicOn;
+    const mBtn = document.getElementById('music-btn');
+    if (state.musicOn) {
+        bgm.play().catch(() => {
+            alert("請先點擊畫面任何地方，以便瀏覽器啟動音效。");
+            state.musicOn = false;
+        });
+        mBtn.innerText = "🎵 音樂: 開";
+        mBtn.classList.add('on');
+    } else {
+        bgm.pause();
+        mBtn.innerText = "🎵 音樂: 關";
+        mBtn.classList.remove('on');
+    }
+}
+
+function buyFish(t) {
+    let cost = (t === 1 ? 50 : 200);
+    if (state.coins >= cost && state.fishes.length < state.maxFish) {
+        state.coins -= cost; state.fishes.push(new Fish(t)); updateUI(); saveGame();
+    }
+}
+
+function expandTank() {
+    let cost = (state.expandLevel + 1) * 500;
+    if (state.coins >= cost) {
+        state.coins -= cost; state.maxFish += 5; state.expandLevel++; updateUI(); saveGame();
+    }
+}
+
+function sendToStorage(index) {
+    let f = state.fishes.splice(index, 1)[0];
+    state.storage.push({type: f.type, size: f.size});
+    updateUI(); saveGame();
+}
+
+function takeFromStorage(index) {
+    if (state.fishes.length < state.maxFish) {
+        let s = state.storage.splice(index, 1)[0];
+        state.fishes.push(new Fish(s.type, s.size));
+        updateUI(); saveGame();
+    }
+}
+
+function saveGame() {
+    const data = {
+        coins: state.coins, dirty: state.dirty, maxFish: state.maxFish, 
+        isNight: state.isNight, expandLevel: state.expandLevel,
+        fishes: state.fishes.map(f => ({t: f.type, s: f.size})),
+        storage: state.storage
+    };
+    localStorage.setItem('FishMaster_V5', JSON.stringify(data));
+}
+
+function loadGame() {
+    let raw = localStorage.getItem('FishMaster_V5');
+    if (raw) {
+        let s = JSON.parse(raw);
+        state = {...state, ...s};
+        state.fishes = s.fishes.map(f => new Fish(f.t, f.s));
+    } else { state.fishes.push(new Fish(1)); }
+    updateUI();
+}
+
+function updateUI() {
+    document.getElementById('coin-txt').innerText = `💰 金幣: ${Math.floor(state.coins)}`;
+    document.getElementById('fish-count-txt').innerText = `🐟 魚缸數量: ${state.fishes.length} / ${state.maxFish}`;
+    document.getElementById('dirty-txt').innerText = `🧪 水質污濁: ${Math.floor(state.dirty)}%`;
+    document.getElementById('expand-cost').innerText = `價格: $${(state.expandLevel + 1) * 500}`;
+    let sList = document.getElementById('storage-list');
+    sList.innerHTML = "";
+    state.storage.forEach((item, i) => {
+        let div = document.createElement('div'); div.className = "storage-item";
+        div.innerHTML = `<span>🐟 魚種 ${item.type}</span> <button class="btn" style="background:#e67e22; padding:4px 10px; font-size:12px;" onclick="takeFromStorage(${i})">放回</button>`;
+        sList.appendChild(div);
+    });
+}
+
+function loop() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    if (assets.bg.complete) ctx.drawImage(assets.bg, 0, 0, canvas.width, canvas.height);
+    if (state.isNight) { ctx.fillStyle = "rgba(0, 5, 25, 0.75)"; ctx.fillRect(0,0,canvas.width,canvas.height); }
+    state.dirty = Math.min(100, state.dirty + 0.012);
+    ctx.fillStyle = `rgba(35, 65, 5, ${state.dirty/350})`; ctx.fillRect(0,0,canvas.width,canvas.height);
+    state.fishes.forEach(f => { f.update(); f.draw(); });
+    foods.forEach((f, i) => { f.y += 1.8; if (assets.food.complete) ctx.drawImage(assets.food, f.x-10, f.y-10, 20, 20); });
+    coinsOnFloor.forEach(c => { if (assets.coin.complete) ctx.drawImage(assets.coin, c.x-15, c.y-15, 30, 30); });
+    requestAnimationFrame(loop);
+}
+
+canvas.addEventListener('mousedown', (e) => {
+    let mx = e.clientX, my = e.clientY;
+    for (let i = coinsOnFloor.length-1; i>=0; i--) {
+        if (Math.hypot(coinsOnFloor[i].x-mx, coinsOnFloor[i].y-my) < 40) {
+            state.coins += coinsOnFloor[i].val; coinsOnFloor.splice(i, 1); updateUI(); return;
+        }
+    }
+    if (document.getElementById('shop-panel').classList.contains('open')) {
+        for (let i = state.fishes.length-1; i>=0; i--) {
+            let f = state.fishes[i];
+            if (mx > f.x && mx < f.x+f.w && my > f.y && my < f.y+f.h) { sendToStorage(i); return; }
+        }
+    }
+    foods.push({x: mx, y: my});
+    // 解決第一次播放音樂需要點擊的問題
+    if (state.musicOn && bgm.paused) bgm.play();
+});
+
+window.onload = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; loadGame(); loop(); setInterval(saveGame, 20000); };
+</script>
+</body>
+</html>
